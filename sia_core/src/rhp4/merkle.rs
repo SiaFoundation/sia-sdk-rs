@@ -57,26 +57,27 @@ pub struct RangeProof(Vec<Hash256>, Bytes);
 pub(crate) const MAX_PROOF_HASHES: usize = 2 * LEAVES_PER_SECTOR.ilog2() as usize;
 
 impl AsyncSiaDecodable for RangeProof {
-    // Lengths come from the host, so they are bounded before allocating.
+    // Lengths come from the host, so they are bounded before allocating. They
+    // are checked as u64 because a usize would truncate them on wasm32.
     async fn decode_async<R: AsyncRead + Unpin>(r: &mut R) -> Result<Self, EncodingError> {
-        let proof_len = usize::decode_async(r).await?;
-        if proof_len > MAX_PROOF_HASHES {
+        let proof_len = u64::decode_async(r).await?;
+        if proof_len > MAX_PROOF_HASHES as u64 {
             return Err(EncodingError::InvalidValue(format!(
                 "proof has too many hashes: {proof_len}"
             )));
         }
-        let mut proof = Vec::with_capacity(proof_len);
+        let mut proof = Vec::with_capacity(proof_len as usize);
         for _ in 0..proof_len {
             proof.push(Hash256::decode_async(r).await?);
         }
 
-        let data_len = usize::decode_async(r).await?;
-        if data_len > SECTOR_SIZE {
+        let data_len = u64::decode_async(r).await?;
+        if data_len > SECTOR_SIZE as u64 {
             return Err(EncodingError::InvalidValue(format!(
                 "data is larger than a sector: {data_len}"
             )));
         }
-        let mut data = BytesMut::zeroed(data_len);
+        let mut data = BytesMut::zeroed(data_len as usize);
         r.read_exact(&mut data).await?;
         Ok(Self(proof, data.freeze()))
     }
@@ -211,6 +212,7 @@ pub(crate) fn build_proof(sector: &[u8], start: usize, end: usize) -> Vec<Hash25
 pub(crate) mod tests {
     use super::*;
     use crate::hash_256;
+    use sia_core_derive::cross_target_test;
     use std::assert_matches;
 
     #[test]
@@ -459,6 +461,26 @@ pub(crate) mod tests {
         let mut wire = 0u64.to_le_bytes().to_vec(); // empty proof
         wire.extend_from_slice(&(1u64 << 62).to_le_bytes());
         wire.extend_from_slice(&[7; 10]);
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
+    }
+
+    // Truncated to 32 bits, the prefix is 1 and the rest is a valid proof.
+    #[cross_target_test]
+    async fn test_range_proof_rejects_proof_prefix_above_u32() {
+        let mut wire = ((1u64 << 32) + 1).to_le_bytes().to_vec();
+        wire.extend_from_slice(&[7; 32]); // one hash
+        wire.extend_from_slice(&0u64.to_le_bytes()); // no data
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
+    }
+
+    // Truncated to 32 bits, the prefix is 64 and the rest is valid data.
+    #[cross_target_test]
+    async fn test_range_proof_rejects_data_prefix_above_u32() {
+        let mut wire = 0u64.to_le_bytes().to_vec(); // empty proof
+        wire.extend_from_slice(&((1u64 << 32) + 64).to_le_bytes());
+        wire.extend_from_slice(&[7; 64]);
         let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
         assert_matches!(err, EncodingError::InvalidValue(_));
     }
