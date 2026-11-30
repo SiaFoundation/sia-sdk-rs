@@ -128,14 +128,13 @@ impl RangeProof {
     fn roots(&self, start: usize, end: usize) -> Result<VecDeque<Hash256>, ProofValidationError> {
         assert!(start < end);
 
-        let total = (end - start) * SEGMENT_SIZE;
-        let data = self
-            .1
-            .get(..total)
-            .ok_or(ProofValidationError::NotSegmentAligned)?;
+        // Bytes past the range would not be authenticated, so reject them.
+        if self.1.len() != (end - start) * SEGMENT_SIZE {
+            return Err(ProofValidationError::NotSegmentAligned);
+        }
 
         let mut leaf_hashes = vec![[0u8; 32]; end - start];
-        merkle::hash_leaves_many(&mut leaf_hashes, merkle::as_blocks(data));
+        merkle::hash_leaves_many(&mut leaf_hashes, merkle::as_blocks(&self.1));
 
         let mut roots = VecDeque::new();
         let mut acc = merkle::Accumulator::new();
@@ -368,6 +367,17 @@ pub(crate) mod tests {
         let err = RangeProof(proof, short)
             .verify(&root, 24, 42)
             .expect_err("insufficient range data must be rejected");
+        assert_matches!(err, ProofValidationError::NotSegmentAligned);
+    }
+
+    #[test]
+    fn test_verify_range_proof_rejects_long_data() {
+        let (proof, data, root) = sector_proof_24_42();
+        let mut long = data.to_vec();
+        long.extend_from_slice(&[7; SEGMENT_SIZE]);
+        let err = RangeProof(proof, Bytes::from(long))
+            .verify(&root, 24, 42)
+            .expect_err("data past the range must be rejected");
         assert_matches!(err, ProofValidationError::NotSegmentAligned);
     }
 
