@@ -153,6 +153,10 @@ struct MuxState {
     /// queued or a fatal error is set.
     accept_notify: Arc<Notify>,
 
+    /// Notifier for the write loop. Fired when a fatal error is set so the
+    /// write loop exits and the connection closes.
+    write_notify: Arc<Notify>,
+
     /// Sticky fatal error set by the read or write loop.
     err: Option<MuxError>,
 
@@ -770,8 +774,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             Action::Fatal(err) => {
                 set_fatal_error(&mux_state, err);
-                // The write loop exits on the error, which closes the connection.
-                write_notify.notify_one();
                 return;
             }
             Action::Continue => {}
@@ -955,8 +957,10 @@ fn set_fatal_error(mux_state: &Arc<StdMutex<MuxState>>, err: MuxError) {
     for (_, waker) in s.buffer_wakers.drain() {
         waker.wake();
     }
-    // Wake any task blocked in accept_stream
-    s.accept_notify.notify_one();
+    // Wake every task blocked in accept_stream
+    s.accept_notify.notify_waiters();
+    // The write loop exits on the error, which closes the connection.
+    s.write_notify.notify_one();
 }
 
 pub(crate) fn new_mux<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
@@ -982,6 +986,7 @@ pub(crate) fn new_mux<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let packet_writer = PacketWriter::new(write_half, write_cipher, settings.packet_size as usize);
 
     let max_frame_size = settings.max_frame_size();
+    let write_notify = Arc::new(Notify::new());
     let mux_state = Arc::new(StdMutex::new(MuxState {
         write_buf: Vec::with_capacity(max_frame_size * 10),
         buffer_wakers: HashMap::new(),
@@ -989,13 +994,12 @@ pub(crate) fn new_mux<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         closing: HashMap::new(),
         accept_queue: VecDeque::new(),
         accept_notify: Arc::new(Notify::new()),
+        write_notify: write_notify.clone(),
         err: None,
         shutdown: false,
         next_id: ID_LOWEST_STREAM + id_offset,
         accept_streams,
     }));
-
-    let write_notify = Arc::new(Notify::new());
 
     let read_state = mux_state.clone();
     let read_write_notify = write_notify.clone();
