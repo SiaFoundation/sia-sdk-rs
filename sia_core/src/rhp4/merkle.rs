@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 
 use super::{LEAVES_PER_SECTOR, SECTOR_SIZE, SEGMENT_SIZE};
-use crate::encoding::{SiaDecodable, SiaDecode, SiaEncodable, SiaEncode};
-use crate::encoding_async::AsyncSiaDecode;
+use crate::encoding::{Error as EncodingError, SiaEncodable, SiaEncode};
+use crate::encoding_async::AsyncSiaDecodable;
 use crate::merkle::{self, Accumulator};
 use crate::types::Hash256;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use thiserror::Error;
-use tokio::io::{self};
+use tokio::io::{self, AsyncRead, AsyncReadExt};
 
 /// Calculates the Merkle root of a sector
 pub fn sector_root(sector: &[u8]) -> Hash256 {
@@ -50,8 +50,38 @@ impl Clone for ProofValidationError {
     }
 }
 
-#[derive(Debug, SiaEncode, SiaDecode, AsyncSiaDecode, PartialEq)]
+#[derive(Debug, SiaEncode, PartialEq)]
 pub struct RangeProof(Vec<Hash256>, Bytes);
+
+/// The most hashes a range proof within one sector can hold.
+pub(crate) const MAX_PROOF_HASHES: usize = 2 * LEAVES_PER_SECTOR.ilog2() as usize;
+
+impl AsyncSiaDecodable for RangeProof {
+    // Lengths come from the host, so they are bounded before allocating. They
+    // are checked as u64 because a usize would truncate them on wasm32.
+    async fn decode_async<R: AsyncRead + Unpin>(r: &mut R) -> Result<Self, EncodingError> {
+        let proof_len = u64::decode_async(r).await?;
+        if proof_len > MAX_PROOF_HASHES as u64 {
+            return Err(EncodingError::InvalidValue(format!(
+                "proof has too many hashes: {proof_len}"
+            )));
+        }
+        let mut proof = Vec::with_capacity(proof_len as usize);
+        for _ in 0..proof_len {
+            proof.push(Hash256::decode_async(r).await?);
+        }
+
+        let data_len = u64::decode_async(r).await?;
+        if data_len > SECTOR_SIZE as u64 {
+            return Err(EncodingError::InvalidValue(format!(
+                "data is larger than a sector: {data_len}"
+            )));
+        }
+        let mut data = BytesMut::zeroed(data_len as usize);
+        r.read_exact(&mut data).await?;
+        Ok(Self(proof, data.freeze()))
+    }
+}
 
 impl RangeProof {
     #[cfg(test)]
@@ -98,14 +128,13 @@ impl RangeProof {
     fn roots(&self, start: usize, end: usize) -> Result<VecDeque<Hash256>, ProofValidationError> {
         assert!(start < end);
 
-        let total = (end - start) * SEGMENT_SIZE;
-        let data = self
-            .1
-            .get(..total)
-            .ok_or(ProofValidationError::NotSegmentAligned)?;
+        // Bytes past the range would not be authenticated, so reject them.
+        if self.1.len() != (end - start) * SEGMENT_SIZE {
+            return Err(ProofValidationError::NotSegmentAligned);
+        }
 
         let mut leaf_hashes = vec![[0u8; 32]; end - start];
-        merkle::hash_leaves_many(&mut leaf_hashes, merkle::as_blocks(data));
+        merkle::hash_leaves_many(&mut leaf_hashes, merkle::as_blocks(&self.1));
 
         let mut roots = VecDeque::new();
         let mut acc = merkle::Accumulator::new();
@@ -182,6 +211,7 @@ pub(crate) fn build_proof(sector: &[u8], start: usize, end: usize) -> Vec<Hash25
 pub(crate) mod tests {
     use super::*;
     use crate::hash_256;
+    use sia_core_derive::cross_target_test;
     use std::assert_matches;
 
     #[test]
@@ -341,6 +371,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_verify_range_proof_rejects_long_data() {
+        let (proof, data, root) = sector_proof_24_42();
+        let mut long = data.to_vec();
+        long.extend_from_slice(&[7; SEGMENT_SIZE]);
+        let err = RangeProof(proof, Bytes::from(long))
+            .verify(&root, 24, 42)
+            .expect_err("data past the range must be rejected");
+        assert_matches!(err, ProofValidationError::NotSegmentAligned);
+    }
+
+    #[test]
     fn test_verify_range_proof_first_leaf() {
         let sector = fill_sector();
         let root = sector_root(&sector);
@@ -414,5 +455,43 @@ pub(crate) mod tests {
         let sector = fill_sector();
         let (golden, _, _) = sector_proof_24_42();
         assert_eq!(build_proof(&sector, 24, 42), golden);
+    }
+
+    // A prefix the decoder trusted would hit EOF or abort on allocation instead.
+    #[tokio::test]
+    async fn test_range_proof_rejects_large_proof_prefix() {
+        let mut wire = (1u64 << 62).to_le_bytes().to_vec();
+        wire.extend_from_slice(&[7; 10]);
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
+    }
+
+    #[tokio::test]
+    async fn test_range_proof_rejects_large_data_prefix() {
+        let mut wire = 0u64.to_le_bytes().to_vec(); // empty proof
+        wire.extend_from_slice(&(1u64 << 62).to_le_bytes());
+        wire.extend_from_slice(&[7; 10]);
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
+    }
+
+    // Truncated to 32 bits, the prefix is 1 and the rest is a valid proof.
+    #[cross_target_test]
+    async fn test_range_proof_rejects_proof_prefix_above_u32() {
+        let mut wire = ((1u64 << 32) + 1).to_le_bytes().to_vec();
+        wire.extend_from_slice(&[7; 32]); // one hash
+        wire.extend_from_slice(&0u64.to_le_bytes()); // no data
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
+    }
+
+    // Truncated to 32 bits, the prefix is 64 and the rest is valid data.
+    #[cross_target_test]
+    async fn test_range_proof_rejects_data_prefix_above_u32() {
+        let mut wire = 0u64.to_le_bytes().to_vec(); // empty proof
+        wire.extend_from_slice(&((1u64 << 32) + 64).to_le_bytes());
+        wire.extend_from_slice(&[7; 64]);
+        let err = RangeProof::decode_async(&mut &wire[..]).await.unwrap_err();
+        assert_matches!(err, EncodingError::InvalidValue(_));
     }
 }
