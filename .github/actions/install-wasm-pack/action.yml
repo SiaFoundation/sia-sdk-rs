@@ -29,7 +29,7 @@ runs:
         esac
         name="wasm-pack-$VERSION-$target"
         archive="$RUNNER_TEMP/$name.tar.gz"
-        curl -sSfL --retry 3 -o "$archive" "https://github.com/rustwasm/wasm-pack/releases/download/$VERSION/$name.tar.gz"
+        curl -sSfL --retry 3 -o "$archive" "https://github.com/wasm-bindgen/wasm-pack/releases/download/$VERSION/$name.tar.gz"
         if command -v sha256sum >/dev/null; then
           echo "$sum  $archive" | sha256sum -c -
         else
