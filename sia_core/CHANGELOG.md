@@ -1,3 +1,13 @@
+## 0.7.0 (2026-12-03)
+
+### Breaking Changes
+
+- Fixed incorrect consensus hashes and encodings
+
+#### Bound sector read responses
+
+`bytes::Bytes` no longer implements `SiaDecodable` or `AsyncSiaDecodable`, and `RangeProof` no longer implements `SiaDecodable`. Range proofs are decoded with limits on their proof and data lengths, and a sector read stops reading once the response is larger than the requested range allows.
+
 ## 0.6.1 (2026-11-02)
 
 ### Fixes
