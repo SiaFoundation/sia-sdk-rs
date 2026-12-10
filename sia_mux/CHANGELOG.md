@@ -1,3 +1,11 @@
+## 0.1.6 (2026-12-10)
+
+### Features
+
+#### Close host connections when a host opens a stream
+
+Add `sia_mux::dial_refusing_streams`, which treats a stream opened by the other side as a protocol violation and closes the connection. The SDK dials hosts with it, since hosts never open streams to clients.
+
 ## 0.1.5 (2026-10-21)
 
 ### Fixes
