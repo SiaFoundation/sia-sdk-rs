@@ -12,7 +12,7 @@ permissions:
 jobs:
   lint:
     name: Lint
-    runs-on: tenki-standard-medium-4c-8g
+    runs-on: luxor-ubuntu-medium-4c-8g
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
       - name: Setup Go
@@ -43,7 +43,7 @@ jobs:
 
   test:
     name: Test native
-    runs-on: tenki-standard-medium-4c-8g
+    runs-on: luxor-ubuntu-medium-4c-8g
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
       - name: Setup Go
@@ -71,7 +71,7 @@ jobs:
       fail-fast: false
       matrix:
         runtime: [chrome, firefox, node]
-    runs-on: tenki-standard-medium-4c-8g
+    runs-on: luxor-ubuntu-medium-4c-8g
     env:
       WASM_BINDGEN_TEST_TIMEOUT: '300'
     steps:
@@ -101,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [tenki-standard-medium-4c-8g, macos-26]
+        os: [luxor-ubuntu-medium-4c-8g, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -136,7 +136,7 @@ jobs:
   # with an exported class ships to every JS consumer with CI green.
   typecheck-bindings:
     name: Typecheck generated TypeScript
-    runs-on: tenki-standard-medium-4c-8g
+    runs-on: luxor-ubuntu-medium-4c-8g
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
       - name: Setup Environment
@@ -228,6 +228,6 @@ jobs:
   success:
     name: success
     needs: [lint, test, test-wasm, test-browser, typecheck-bindings, simd]
-    runs-on: tenki-standard-medium-4c-8g
+    runs-on: luxor-ubuntu-medium-4c-8g
     steps:
       - run: echo success
